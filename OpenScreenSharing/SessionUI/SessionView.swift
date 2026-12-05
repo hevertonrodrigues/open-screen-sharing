@@ -14,8 +14,11 @@ struct SessionView: View {
     @ScaledMetric(relativeTo: .body) private var toolbarItemWidth = ToolbarLayout.itemSize
 
     private var dock: ToolbarDock? {
-        controller.pictureMatchesWindow || isSelectedTab != nil
-            ? nil : ToolbarDock(letterbox: controller.letterbox, itemWidth: toolbarItemWidth)
+        guard !controller.pictureMatchesWindow, isSelectedTab == nil else { return nil }
+        #if os(iOS)
+        guard controller.screenObstructions.divisions.isEmpty else { return nil }
+        #endif
+        return ToolbarDock(letterbox: controller.letterbox, itemWidth: toolbarItemWidth)
     }
     #if os(iOS)
     @Environment(\.scenePhase) private var scenePhase
@@ -328,6 +331,7 @@ private struct FullScreenReader: UIViewRepresentable {
 
     final class ReaderView: UIView {
         var onChange: ((Bool) -> Void)?
+        private var lastValue: Bool?
 
         override init(frame: CGRect) {
             super.init(frame: frame)
@@ -349,17 +353,13 @@ private struct FullScreenReader: UIViewRepresentable {
         }
 
         func report() {
-            guard let window, let screen = window.windowScene?.screen else { return }
-            let windowSize = window.bounds.size
-            let screenSize = screen.bounds.size
-            func fills(_ width: CGFloat, _ height: CGFloat) -> Bool {
-                windowSize.width >= width - 1 && windowSize.height >= height - 1
-            }
-            let value =
-                traitCollection.userInterfaceIdiom == .phone || fills(screenSize.width, screenSize.height)
-                || fills(screenSize.height, screenSize.width)
+            guard let window, onChange != nil else { return }
+            let value = window.coversSessionDisplay
+            guard value != lastValue else { return }
+            lastValue = value
             DispatchQueue.main.async { [weak self] in
-                self?.onChange?(value)
+                guard let self, self.lastValue == value else { return }
+                self.onChange?(value)
             }
         }
     }

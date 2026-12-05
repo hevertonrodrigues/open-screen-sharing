@@ -9,6 +9,10 @@ final class ScreenWindowTracker {
     private var reportTask: Task<Void, Never>?
     private var reportedArea: CGSize?
     private var reportedScale: CGFloat?
+    private var reportedScreenSize: CGSize?
+    private var reservedOcclusions: [CGRect] = []
+    private var reservedDivisions: [CGRect] = []
+    private(set) var screenArea: CGRect?
     private var matchesWindow = false
     private(set) var fillsScreen = false
     private(set) var obstructions = ScreenObstructions()
@@ -26,25 +30,22 @@ final class ScreenWindowTracker {
         }
     }
 
-    var screenArea: CGRect? {
-        guard let window = view.window else { return nil }
-        var area = window.bounds
-        if !fillsScreen {
-            var insets = UIEdgeInsets.zero
-            if view.traitCollection.userInterfaceIdiom == .phone {
-                let safeArea = window.safeAreaInsets
-                switch window.windowScene?.interfaceOrientationCompat {
-                case .landscapeLeft, .landscapeRight:
-                    insets.left = safeArea.left
-                    insets.right = safeArea.right
-                case .portraitUpsideDown: insets.bottom = safeArea.bottom
-                default: insets.top = safeArea.top
-                }
-            }
-            area = area.inset(by: obstructions.clearingCorners(insets))
-        }
+    private func visibleArea(in window: UIWindow, fillsDisplay: Bool) -> CGRect? {
+        let area = fillsScreen && fillsDisplay
+            ? window.bounds
+            : window.bounds.inset(by: obstructions.clearingCorners(window.safeAreaInsets))
         let visible = view.convert(area, from: window).intersection(view.bounds)
         return visible.isNull || visible.isEmpty ? nil : visible
+    }
+
+    @available(iOS 27.1, *)
+    func updateReservedRegions() {
+        let occlusions = view.reservedRegions(kind: .occlusion).map(\.frame)
+        let divisions = view.reservedRegions(kind: .division).map(\.frame)
+        guard occlusions != reservedOcclusions || divisions != reservedDivisions else { return }
+        reservedOcclusions = occlusions
+        reservedDivisions = divisions
+        view.setNeedsLayout()
     }
 
     func windowDidChange() {
@@ -65,28 +66,39 @@ final class ScreenWindowTracker {
     }
 
     func geometryDidChange() {
-        let shape = scene.flatMap { DisplayShape(screen: $0.screen, orientation: $0.interfaceOrientationCompat) }
-        var occlusions: [CGRect] = []
-        if let scene, let cutout = shape?.cutout {
-            occlusions = [view.convert(cutout, from: scene.screen.coordinateSpace)]
+        guard let scene, let window = view.window else { return }
+        let fillsDisplay = window.coversSessionDisplay
+        let shape: DisplayShape?
+        let occlusions: [CGRect]
+        if #available(iOS 27.1, *) {
+            shape = nil
+            occlusions = reservedOcclusions
+        } else {
+            shape = DisplayShape(screen: scene.screen, orientation: scene.interfaceOrientationCompat)
+            occlusions = shape?.cutout.map { [view.convert($0, from: scene.screen.coordinateSpace)] } ?? []
         }
         if #available(iOS 26, *) {
             obstructions = ScreenObstructions(
                 occlusions: occlusions,
+                divisions: reservedDivisions,
                 topLeft: view.effectiveRadius(corner: .topLeft),
                 topRight: view.effectiveRadius(corner: .topRight),
                 bottomLeft: view.effectiveRadius(corner: .bottomLeft),
                 bottomRight: view.effectiveRadius(corner: .bottomRight)
             )
         } else {
-            let radius = windowCoversScreen ? shape?.cornerRadius ?? 0 : 0
+            let radius = fillsDisplay ? shape?.cornerRadius ?? 0 : 0
             obstructions = ScreenObstructions(
                 occlusions: occlusions, topLeft: radius, topRight: radius, bottomLeft: radius, bottomRight: radius)
         }
-        guard let scene, let area = screenArea?.size, area.width > 0, area.height > 0 else { return }
-        updateOrientation(scene)
-        let awaitsOrientation =
-            view.traitCollection.userInterfaceIdiom == .phone && !followsDeviceOrientation && matchesWindow && preferredOrientation == nil
+        screenArea = visibleArea(in: window, fillsDisplay: fillsDisplay)
+        // A regular-size phone scene can use the Duo inner display, which ignores app rotation requests.
+        let traits = window.traitCollection
+        let canRotatePhone = fillsDisplay && traits.userInterfaceIdiom == .phone
+            && (traits.horizontalSizeClass == .compact || traits.verticalSizeClass == .compact)
+        updateOrientation(scene, canRotatePhone: canRotatePhone, fillsDisplay: fillsDisplay)
+        guard screenArea != nil else { return }
+        let awaitsOrientation = canRotatePhone && !followsDeviceOrientation && matchesWindow && preferredOrientation == nil
         guard !awaitsRotation, !awaitsOrientation, !scene.isInteractivelyResizingCompat else {
             reportTask?.cancel()
             reportTask = nil
@@ -131,6 +143,8 @@ final class ScreenWindowTracker {
         reportTask = nil
         reportedArea = nil
         reportedScale = nil
+        reportedScreenSize = nil
+        screenArea = nil
         awaitsRotation = false
         guard let scene else { return }
         if let replacedMinimumSize {
@@ -153,15 +167,17 @@ final class ScreenWindowTracker {
     private func reportArea() {
         guard let scene, !scene.isInteractivelyResizingCompat, let area = screenArea?.size else { return }
         let scale = view.traitCollection.displayScale
-        guard area != reportedArea || scale != reportedScale else { return }
+        let screenSize = scene.screen.bounds.size
+        guard area != reportedArea || scale != reportedScale || screenSize != reportedScreenSize else { return }
         reportedArea = area
         reportedScale = scale
-        report(area, scale, scene.screen.bounds.size)
+        reportedScreenSize = screenSize
+        report(area, scale, screenSize)
     }
 
     private func applySizeRestriction() {
         guard let restrictions = scene?.sizeRestrictions else { return }
-        if matchesWindow {
+        if matchesWindow, view.traitCollection.userInterfaceIdiom == .pad {
             if replacedMinimumSize == nil {
                 replacedMinimumSize = restrictions.minimumSize
             }
@@ -172,19 +188,12 @@ final class ScreenWindowTracker {
         }
     }
 
-    private var windowCoversScreen: Bool {
-        guard let window = view.window, let screen = window.windowScene?.screen.bounds.size else { return false }
-        let size = window.bounds.size
-        return (abs(size.width - screen.width) < 1 && abs(size.height - screen.height) < 1)
-            || (abs(size.width - screen.height) < 1 && abs(size.height - screen.width) < 1)
-    }
-
-    private func updateOrientation(_ scene: UIWindowScene) {
+    private func updateOrientation(_ scene: UIWindowScene, canRotatePhone: Bool, fillsDisplay: Bool) {
         let orientation: UIInterfaceOrientationMask?
         if view.traitCollection.userInterfaceIdiom == .phone {
-            orientation = followsDeviceOrientation ? nil : preferredOrientation
+            orientation = canRotatePhone && !followsDeviceOrientation ? preferredOrientation : nil
         } else {
-            orientation = windowCoversScreen ? .landscape : nil
+            orientation = fillsDisplay ? .landscape : nil
         }
         if orientation != nil, restoredOrientation == nil {
             restoredOrientation = UIInterfaceOrientationMask(rawValue: 1 << scene.interfaceOrientationCompat.rawValue)
@@ -259,6 +268,15 @@ enum SessionOrientation {
         scene.requestGeometryUpdate(.iOS(interfaceOrientations: orientation)) { _ in
             Task { @MainActor in refused() }
         }
+    }
+}
+
+extension UIWindow {
+    var coversSessionDisplay: Bool {
+        guard let screen = windowScene?.screen else { return false }
+        let display = convert(screen.bounds, from: screen.coordinateSpace)
+        return abs(bounds.minX - display.minX) < 1 && abs(bounds.minY - display.minY) < 1
+            && abs(bounds.maxX - display.maxX) < 1 && abs(bounds.maxY - display.maxY) < 1
     }
 }
 

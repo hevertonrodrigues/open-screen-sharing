@@ -99,31 +99,50 @@ final class RemoteScreenUIView: UIView, RemoteScreen {
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
+        presenter.stop()
         if let window {
             window.windowScene?.title = controller.title
-            if #available(iOS 16, *) {
-                controller.displaySupportsHDR = (window.windowScene?.screen.potentialEDRHeadroom ?? 1) > 1
+            presenter.start { target, selector in
+                if #available(iOS 27, *),
+                    let link = window.windowScene?.displayLink(target: target, selector: selector)
+                {
+                    return link
+                }
+                return CADisplayLink(target: target, selector: selector)
             }
-            presenter.start(CADisplayLink.init(target:selector:))
-            presenter.setRefreshRate(window.windowScene?.screen.maximumFramesPerSecond ?? 0)
+            setNeedsUpdateConstraints()
             DispatchQueue.main.async { [weak self] in
                 self?.takeKeyFocus()
             }
         } else {
-            presenter.stop()
             controller.releaseAllKeys()
         }
         windowTracker.windowDidChange()
         input.windowDidChange()
     }
 
+    override func updateConstraints() {
+        if #available(iOS 27.1, *) {
+            windowTracker?.updateReservedRegions()
+        }
+        super.updateConstraints()
+    }
+
     override func layoutSubviews() {
         super.layoutSubviews()
-        let scale = window?.screen.scale ?? traitCollection.displayScale
-        contentScaleFactor = scale
-        metalLayer.contentsScale = scale
-        metalLayer.drawableSize = CGSize(width: bounds.width * scale, height: bounds.height * scale)
-        presenter.setRefreshRate(window?.windowScene?.screen.maximumFramesPerSecond ?? 0)
+        let scale = traitCollection.displayScale
+        let drawableSize = CGSize(width: bounds.width * scale, height: bounds.height * scale)
+        if contentScaleFactor != scale { contentScaleFactor = scale }
+        if metalLayer.contentsScale != scale { metalLayer.contentsScale = scale }
+        if metalLayer.drawableSize != drawableSize { metalLayer.drawableSize = drawableSize }
+        let screen = window?.windowScene?.screen
+        presenter.setRefreshRate(screen?.maximumFramesPerSecond ?? 0)
+        if #available(iOS 16, *) {
+            let supportsHDR = (screen?.potentialEDRHeadroom ?? 1) > 1
+            if controller.displaySupportsHDR != supportsHDR {
+                controller.displaySupportsHDR = supportsHDR
+            }
+        }
         windowTracker.geometryDidChange()
         if controller.scaleMode == .actualSize {
             applyScale(.actualSize)
@@ -215,14 +234,13 @@ final class RemoteScreenUIView: UIView, RemoteScreen {
             column = bounds.inset(by: safeAreaInsets)
             row = safeAreaInsets
         }
-        let side = max(column.minX - bounds.minX, bounds.maxX - column.maxX)
-        let cornerSide = max(row.left, row.right)
+        let topRow = bounds.inset(by: row)
         let bottom = min(column.maxY, keyboardTop ?? column.maxY)
         return Letterbox(
             left: CGRect(x: column.minX, y: column.minY, width: max(0, picture.minX - column.minX), height: max(0, bottom - column.minY)),
-            top: CGRect(x: side, y: column.minY, width: max(0, bounds.width - 2 * side), height: max(0, picture.minY - column.minY)),
+            top: CGRect(x: column.minX, y: column.minY, width: max(0, column.width), height: max(0, picture.minY - column.minY)),
             topBetweenCorners: CGRect(
-                x: cornerSide, y: row.top, width: max(0, bounds.width - 2 * cornerSide), height: max(0, picture.minY - row.top))
+                x: topRow.minX, y: topRow.minY, width: max(0, topRow.width), height: max(0, picture.minY - topRow.minY))
         )
     }
 

@@ -115,11 +115,13 @@ final class KeyInputProxy: UIView, UITextInput {
     }
 
     @objc private func keyboardWillChangeFrame(_ notification: Notification) {
-        guard isFirstResponder, let screen = window?.windowScene?.screen,
+        guard isFirstResponder, let window, let screen = window.windowScene?.screen,
               let frame = notification.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect
         else { return }
+        if let keyboardScreen = notification.object as? UIScreen, keyboardScreen !== screen { return }
+        let overlap = window.convert(frame, from: screen.coordinateSpace).intersection(window.bounds)
         let barHeight = accessoryHost?.view.bounds.height ?? 0
-        let isUp = frame.intersection(screen.bounds).height > barHeight + Self.onScreenKeysHeight
+        let isUp = !overlap.isNull && overlap.height > barHeight + Self.onScreenKeysHeight
         if isUp, !isOnScreenKeyboardUp {
             controller?.setUsesHardwareKeyboard(false)
             updateKeyboardType()

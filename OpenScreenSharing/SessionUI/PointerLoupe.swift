@@ -35,11 +35,14 @@ struct ScreenObstructions: Equatable {
     private static let occlusionGap: CGFloat = 8
 
     var occlusions: [CGRect] = []
+    var divisions: [CGRect] = []
     var topLeft: CGFloat = 0
     var topRight: CGFloat = 0
     var bottomLeft: CGFloat = 0
     var bottomRight: CGFloat = 0
     var areaHeight: CGFloat = 0
+
+    var toolbarExclusions: [CGRect] { divisions.isEmpty ? occlusions : occlusions + divisions }
 
     private var corners: [(radius: CGFloat, left: Bool, top: Bool)] {
         [(topLeft, true, true), (topRight, false, true), (bottomLeft, true, false), (bottomRight, false, false)]

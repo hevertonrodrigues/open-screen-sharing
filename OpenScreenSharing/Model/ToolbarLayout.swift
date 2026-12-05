@@ -191,7 +191,7 @@ struct FloatingToolbarAnchor: Codable, Equatable, Sendable {
         guard rawStart <= rawEnd else { return nil }
         var segments: [(CGFloat, CGFloat)] = [(rawStart, rawEnd)]
         let reach = thickness + clearance
-        for occlusion in obstructions.occlusions {
+        for occlusion in obstructions.toolbarExclusions {
             switch edge {
             case .left where occlusion.minX < reach:
                 segments = Self.subtractInterval(occlusion.minY - clearance - half, occlusion.maxY + clearance + half, from: segments)
@@ -305,7 +305,7 @@ struct FloatingToolbarAnchor: Codable, Equatable, Sendable {
         let start = rawStart <= rawEnd ? rawStart : (rawStart + rawEnd) / 2
         let end = rawStart <= rawEnd ? rawEnd : start
         var segments: [(CGFloat, CGFloat)] = [(start, end)]
-        for occlusion in obstructions.occlusions {
+        for occlusion in obstructions.toolbarExclusions {
             switch edge {
             case .left, .right:
                 if occlusion.maxX + clearance - 0.01 > cross - half, occlusion.minX - clearance + 0.01 < cross + half {
@@ -361,7 +361,7 @@ struct FloatingToolbarAnchor: Codable, Equatable, Sendable {
                 p.x = min(p.x, max(minX, size.width - cornerSpanInset(radius: corners.bottomRight, crossOffset: by, ballRadius: half, clearance: clearance)))
             }
         }
-        for occlusion in obstructions.occlusions {
+        for occlusion in obstructions.toolbarExclusions {
             let left = occlusion.minX - clearance - half
             let right = occlusion.maxX + clearance + half
             let top = occlusion.minY - clearance - half
@@ -458,7 +458,7 @@ struct FloatingToolbarPlacement: Equatable {
                 }
                 let unoccluded = maxCenter + half
                 var limit = unoccluded
-                for occlusion in obstructions.occlusions
+                for occlusion in obstructions.toolbarExclusions
                 where occlusion.maxY + clearance - 0.01 > center.y - half && occlusion.minY - clearance + 0.01 < center.y + half
                     && occlusion.maxX > center.x
                 {
@@ -482,7 +482,7 @@ struct FloatingToolbarPlacement: Equatable {
                 }
                 let unoccluded = minCenter - half
                 var limit = unoccluded
-                for occlusion in obstructions.occlusions
+                for occlusion in obstructions.toolbarExclusions
                 where occlusion.maxY + clearance - 0.01 > center.y - half && occlusion.minY - clearance + 0.01 < center.y + half
                     && occlusion.minX < center.x
                 {
@@ -506,7 +506,7 @@ struct FloatingToolbarPlacement: Equatable {
                 }
                 let unoccluded = maxCenter + half
                 var limit = unoccluded
-                for occlusion in obstructions.occlusions
+                for occlusion in obstructions.toolbarExclusions
                 where occlusion.maxX + clearance - 0.01 > center.x - half && occlusion.minX - clearance + 0.01 < center.x + half
                     && occlusion.maxY > center.y
                 {
@@ -530,7 +530,7 @@ struct FloatingToolbarPlacement: Equatable {
                 }
                 let unoccluded = minCenter - half
                 var limit = unoccluded
-                for occlusion in obstructions.occlusions
+                for occlusion in obstructions.toolbarExclusions
                 where occlusion.maxX + clearance - 0.01 > center.x - half && occlusion.minX - clearance + 0.01 < center.x + half
                     && occlusion.minY < center.y
                 {

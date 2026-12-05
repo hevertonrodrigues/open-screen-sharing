@@ -9,9 +9,13 @@ struct RemoteScreenView: UIViewRepresentable {
     let preferredOrientation: UIInterfaceOrientationMask?
     let fillsScreen: Bool
     let mode: SessionMode
+    let usesLaptopLayout: Bool
+    let allowsLaptopKeyboard: Bool
 
-    init(controller: SessionController) {
+    init(controller: SessionController, usesLaptopLayout: Bool, allowsLaptopKeyboard: Bool) {
         self.controller = controller
+        self.usesLaptopLayout = usesLaptopLayout
+        self.allowsLaptopKeyboard = allowsLaptopKeyboard
         matchesWindow = controller.wantsVirtualDisplay
         followsDeviceOrientation = AppSettings.shared.followsDeviceOrientation
         preferredOrientation = controller.preferredOrientation
@@ -28,6 +32,7 @@ struct RemoteScreenView: UIViewRepresentable {
         view.windowTracker.setFollowsDeviceOrientation(followsDeviceOrientation)
         view.windowTracker.setPreferredOrientation(preferredOrientation)
         view.windowTracker.setFillsScreen(fillsScreen)
+        view.setLaptopKeyboard(usesLaptopLayout: usesLaptopLayout, allowed: allowsLaptopKeyboard)
         view.accessibilityValue = String(localized: mode == .control ? "Controlling" : "Observing")
     }
 }
@@ -36,6 +41,12 @@ final class RemoteScreenUIView: UIView, RemoteScreen {
     override class var layerClass: AnyClass { CAMetalLayer.self }
 
     private static let minimumZoom: CGFloat = 0.25
+
+    private enum LaptopKeyboard {
+        case ready
+        case opened
+        case handled
+    }
 
     private unowned let controller: SessionController
     private var presenter: ScreenPresenter!
@@ -52,6 +63,9 @@ final class RemoteScreenUIView: UIView, RemoteScreen {
     private var viewportCenter: CGPoint?
     private var keyboardLift: CGFloat = 0
     private var keyboardTop: CGFloat?
+    private var usesLaptopLayout = false
+    private var allowsLaptopKeyboard = false
+    private var laptopKeyboard = LaptopKeyboard.ready
 
     private var metalLayer: CAMetalLayer { layer as! CAMetalLayer }
 
@@ -267,7 +281,7 @@ final class RemoteScreenUIView: UIView, RemoteScreen {
     }
 
     private var coveredKeyboardTop: CGFloat? {
-        guard keyInput.isFirstResponder else { return nil }
+        guard !usesLaptopLayout, keyInput.isFirstResponder else { return nil }
         let top = keyboardLayoutGuide.layoutFrame.minY
         let area = fitArea
         return top > area.minY && top < area.maxY ? top : nil
@@ -481,10 +495,43 @@ final class RemoteScreenUIView: UIView, RemoteScreen {
         } else {
             becomeFirstResponder()
         }
+        updateLaptopKeyboardFocus()
+    }
+
+    func setLaptopKeyboard(usesLaptopLayout: Bool, allowed: Bool) {
+        guard usesLaptopLayout != self.usesLaptopLayout || allowed != allowsLaptopKeyboard else { return }
+        if usesLaptopLayout != self.usesLaptopLayout {
+            self.usesLaptopLayout = usesLaptopLayout
+            setNeedsLayout()
+        }
+        allowsLaptopKeyboard = allowed
+        DispatchQueue.main.async { [weak self] in self?.updateLaptopKeyboardFocus() }
+    }
+
+    private func updateLaptopKeyboardFocus() {
+        guard usesLaptopLayout, allowsLaptopKeyboard else {
+            let ownsKeyboard = laptopKeyboard == .opened
+            if !usesLaptopLayout {
+                laptopKeyboard = .ready
+            } else if ownsKeyboard {
+                laptopKeyboard = .handled
+            }
+            if ownsKeyboard, keyInput.isFirstResponder, !allowsLaptopKeyboard || !becomeFirstResponder() {
+                _ = keyInput.resignFirstResponder()
+            }
+            return
+        }
+        guard laptopKeyboard == .ready, window?.isKeyWindow == true, controller.isControlling else { return }
+        if keyInput.isFirstResponder {
+            laptopKeyboard = .handled
+        } else if isFirstResponder, keyInput.becomeFirstResponder() {
+            laptopKeyboard = .opened
+        }
     }
 
     func setKeyboardVisible(_ visible: Bool) {
         guard window != nil else { return }
+        if usesLaptopLayout { laptopKeyboard = .handled }
         if visible {
             guard !keyInput.isFirstResponder, !keyInput.becomeFirstResponder() else { return }
             DispatchQueue.main.async { [weak self] in

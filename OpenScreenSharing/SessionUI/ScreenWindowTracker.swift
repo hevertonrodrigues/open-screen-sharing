@@ -231,8 +231,12 @@ enum SessionOrientation {
     private static let lockedScenes = NSMapTable<UIWindowScene, NSNumber>.weakToStrongObjects()
 
     static func supportedOrientations(for scene: UIWindowScene?) -> UIInterfaceOrientationMask {
-        if let scene, let locked = lockedScenes.object(forKey: scene) {
-            return UIInterfaceOrientationMask(rawValue: locked.uintValue)
+        if let scene {
+            // The Duo can present a laptop panel in portraitUpsideDown. UIKit's keyboard needs that orientation too.
+            if scene.windows.contains(where: { $0.sessionLaptopViewportHeight != nil }) { return .all }
+            if let locked = lockedScenes.object(forKey: scene) {
+                return UIInterfaceOrientationMask(rawValue: locked.uintValue)
+            }
         }
         return UIDevice.current.userInterfaceIdiom == .pad ? .all : .allButUpsideDown
     }
@@ -251,6 +255,22 @@ enum SessionOrientation {
             UIViewController.attemptRotationToDeviceOrientation()
             return false
         }
+        invalidateSupportedOrientations(in: scene)
+        guard let orientation else { return false }
+        request(scene, to: orientation, refused: refused)
+        return true
+    }
+
+    static func laptopLayoutDidChange(in scene: UIWindowScene, active: Bool) {
+        guard #available(iOS 27.1, *) else { return }
+        invalidateSupportedOrientations(in: scene)
+        if active {
+            scene.requestGeometryUpdate(.iOS())
+        }
+    }
+
+    @available(iOS 16, *)
+    private static func invalidateSupportedOrientations(in scene: UIWindowScene) {
         for window in scene.windows {
             var controller = window.rootViewController
             while let current = controller {
@@ -258,9 +278,6 @@ enum SessionOrientation {
                 controller = current.presentedViewController
             }
         }
-        guard let orientation else { return false }
-        request(scene, to: orientation, refused: refused)
-        return true
     }
 
     @available(iOS 16, *)
@@ -272,6 +289,17 @@ enum SessionOrientation {
 }
 
 extension UIWindow {
+    var sessionLaptopViewportHeight: CGFloat? {
+        guard #available(iOS 27.1, *), coversSessionDisplay else { return nil }
+        let area = bounds
+        let minimumPanelHeight: CGFloat = 120
+        let hinge = reservedRegions(kind: .division).map(\.frame).first {
+            $0.width > $0.height && $0.minX <= area.minX + 1 && $0.maxX >= area.maxX - 1
+                && $0.minY - area.minY >= minimumPanelHeight && area.maxY - $0.maxY >= minimumPanelHeight
+        }
+        return hinge.map { ($0.minY - area.minY).rounded(.down) }
+    }
+
     var coversSessionDisplay: Bool {
         guard let screen = windowScene?.screen else { return false }
         let display = convert(screen.bounds, from: screen.coordinateSpace)

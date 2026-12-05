@@ -24,10 +24,17 @@ struct SessionView: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var tabBarWidth: CGFloat = 0
     @State private var toolbarArea = CGSize.zero
+    @State private var laptopViewportHeight: CGFloat?
 
     private var isActive: Bool { isSelectedTab != false }
 
     private var closesToolbar: Bool { controller.isFullScreen || !hasOwnWindow }
+
+    private var allowsLaptopKeyboard: Bool {
+        isActive && scenePhase == .active && controller.isControlling
+            && controller.credentialPrompt == nil && controller.alert == nil && !controller.isShowingResolution
+            && !controller.isCustomizingToolbar && !controller.isEditingQuickInputs
+    }
 
     private var toolbarSlots: Int {
         if isSelectedTab != nil {
@@ -94,37 +101,7 @@ struct SessionView: View {
         WithPerceptionTracking {
             let dock = dock
             let plan = ToolbarLayout.layout(for: controller).plan(for: controller, slots: toolbarSlots)
-            screen
-                .ignoresSafeArea()
-                .background {
-                    Color.black.ignoresSafeArea()
-                    FullScreenReader(isFullScreen: $controller.isFullScreen)
-                        .ignoresSafeArea()
-                }
-                .overlay(alignment: .topTrailing) {
-                    if settings.showsDebugInfo, controller.phase.isActive {
-                        let inset = controller.debugInfoInset
-                        DebugInfoView(controller: controller)
-                            .padding(EdgeInsets(top: inset ?? 8, leading: 8, bottom: 8, trailing: inset ?? 8))
-                            .ignoresSafeArea(edges: inset == nil ? [] : [.top, .trailing])
-                            .allowsHitTesting(false)
-                    }
-                }
-                .overlay {
-                    if isSelectedTab == nil {
-                        FloatingToolbar(controller: controller, plan: plan, dock: dock, closes: closesToolbar, onClose: controller.close)
-                    }
-                }
-                .onGeometryChangeCompat(for: CGFloat.self) { proxy in
-                    proxy.size.width - proxy.safeAreaInsets.leading - proxy.safeAreaInsets.trailing
-                } action: { width in
-                    tabBarWidth = width
-                }
-                .background {
-                    Color.clear
-                        .onGeometryChangeCompat(for: CGSize.self) { $0.size } action: { toolbarArea = $0 }
-                        .ignoresSafeArea(controller.isFullScreen ? .container : [])
-                }
+            sessionCanvas(dock: dock, plan: plan)
                 .preferredColorScheme(isActive ? colorScheme : nil)
                 .statusBarHidden(controller.isFullScreen)
                 .persistentSystemOverlaysCompat(controller.isFullScreen ? .hidden : .automatic)
@@ -205,6 +182,43 @@ struct SessionView: View {
                     }
                 }
         }
+    }
+    private func sessionCanvas(dock: ToolbarDock?, plan: ToolbarPlan) -> some View {
+        screen
+            .ignoresSafeArea(laptopViewportHeight == nil ? .all : [])
+            .overlay(alignment: .topTrailing) {
+                if settings.showsDebugInfo, controller.phase.isActive {
+                    let inset = controller.debugInfoInset
+                    DebugInfoView(controller: controller)
+                        .padding(EdgeInsets(top: inset ?? 8, leading: 8, bottom: 8, trailing: inset ?? 8))
+                        .ignoresSafeArea(edges: inset == nil ? [] : [.top, .trailing])
+                        .allowsHitTesting(false)
+                }
+            }
+            .overlay {
+                if isSelectedTab == nil {
+                    FloatingToolbar(controller: controller, plan: plan, dock: dock, closes: closesToolbar, onClose: controller.close)
+                }
+            }
+            .onGeometryChangeCompat(for: CGFloat.self) { proxy in
+                proxy.size.width - proxy.safeAreaInsets.leading - proxy.safeAreaInsets.trailing
+            } action: { width in
+                tabBarWidth = width
+            }
+            .background {
+                Color.clear
+                    .onGeometryChangeCompat(for: CGSize.self) { $0.size } action: { toolbarArea = $0 }
+                    .ignoresSafeArea(controller.isFullScreen ? .container : [])
+            }
+            .frame(height: laptopViewportHeight)
+            .clipped()
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            .background {
+                Color.black.ignoresSafeArea()
+                SessionGeometryReader(isFullScreen: $controller.isFullScreen, laptopViewportHeight: $laptopViewportHeight)
+                    .ignoresSafeArea()
+            }
+            .ignoresSafeArea(laptopViewportHeight == nil ? [] : .all)
     }
     #else
     var body: some View {
@@ -293,7 +307,12 @@ struct SessionView: View {
 
     private var screen: some View {
         ZStack {
+            #if os(iOS)
+            RemoteScreenView(
+                controller: controller, usesLaptopLayout: laptopViewportHeight != nil, allowsLaptopKeyboard: allowsLaptopKeyboard)
+            #else
             RemoteScreenView(controller: controller)
+            #endif
             if controller.dropTarget == .desktop {
                 RoundedRectangle(cornerRadius: 24)
                     .strokeBorder(Color.accentColor, lineWidth: 4)
@@ -313,29 +332,42 @@ struct SessionView: View {
 }
 
 #if os(iOS)
-private struct FullScreenReader: UIViewRepresentable {
+private struct SessionGeometryReader: UIViewRepresentable {
     @Binding var isFullScreen: Bool
+    @Binding var laptopViewportHeight: CGFloat?
 
     func makeUIView(context: Context) -> ReaderView {
         ReaderView()
     }
 
     func updateUIView(_ view: ReaderView, context: Context) {
-        view.onChange = { value in
-            if isFullScreen != value {
-                isFullScreen = value
+        view.onChange = { geometry in
+            if isFullScreen != geometry.isFullScreen {
+                isFullScreen = geometry.isFullScreen
+            }
+            if laptopViewportHeight != geometry.laptopViewportHeight {
+                laptopViewportHeight = geometry.laptopViewportHeight
             }
         }
         view.report()
     }
 
     final class ReaderView: UIView {
-        var onChange: ((Bool) -> Void)?
-        private var lastValue: Bool?
+        struct Geometry: Equatable {
+            let isFullScreen: Bool
+            let laptopViewportHeight: CGFloat?
+        }
+
+        var onChange: ((Geometry) -> Void)?
+        private var lastValue: Geometry?
+        private var reportedLaptopLayout = false
 
         override init(frame: CGRect) {
             super.init(frame: frame)
             isUserInteractionEnabled = false
+            if #available(iOS 27.1, *) {
+                addInteraction(UIHingeInteraction { [weak self] _, _ in self?.setNeedsUpdateConstraints() })
+            }
         }
 
         required init?(coder: NSCoder) {
@@ -344,7 +376,13 @@ private struct FullScreenReader: UIViewRepresentable {
 
         override func didMoveToWindow() {
             super.didMoveToWindow()
+            setNeedsUpdateConstraints()
             report()
+        }
+
+        override func updateConstraints() {
+            report()
+            super.updateConstraints()
         }
 
         override func layoutSubviews() {
@@ -354,11 +392,17 @@ private struct FullScreenReader: UIViewRepresentable {
 
         func report() {
             guard let window, onChange != nil else { return }
-            let value = window.coversSessionDisplay
+            let fullScreen = window.coversSessionDisplay
+            let value = Geometry(isFullScreen: fullScreen, laptopViewportHeight: window.sessionLaptopViewportHeight)
             guard value != lastValue else { return }
             lastValue = value
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.lastValue == value else { return }
+                let usesLaptopLayout = value.laptopViewportHeight != nil
+                if self.reportedLaptopLayout != usesLaptopLayout, let scene = self.window?.windowScene {
+                    self.reportedLaptopLayout = usesLaptopLayout
+                    SessionOrientation.laptopLayoutDidChange(in: scene, active: usesLaptopLayout)
+                }
                 self.onChange?(value)
             }
         }

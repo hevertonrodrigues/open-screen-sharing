@@ -155,6 +155,7 @@ final class SessionController: Identifiable {
     }
     var isSystemPointerOverPicture = false
     private(set) var isKeyboardVisible = false
+    var keyboardAccessoryTop: CGFloat?
     private(set) var usesHardwareKeyboard = false
     var stickyModifiers: Set<ModifierKey> = []
     private(set) var lockedModifiers: Set<ModifierKey> = []
@@ -1766,6 +1767,7 @@ final class SessionController: Identifiable {
 
     func keyboardVisibilityDidChange(_ visible: Bool) {
         isKeyboardVisible = visible
+        if !visible { keyboardAccessoryTop = nil }
     }
 
     func setUsesHardwareKeyboard(_ uses: Bool) {

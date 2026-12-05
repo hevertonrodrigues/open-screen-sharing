@@ -65,6 +65,7 @@ final class KeyInputProxy: UIView, UITextInput {
         accessibilityLabel = String(localized: "Keyboard Input for Mac")
         accessibilityTraits = .allowsDirectInteraction
         NotificationCenter.default.addObserver(self, selector: #selector(keyboardWillChangeFrame(_:)), name: UIResponder.keyboardWillChangeFrameNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(keyboardDidChangeFrame(_:)), name: UIResponder.keyboardDidChangeFrameNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(hardwareKeyboardDidDisconnect), name: .GCKeyboardDidDisconnect, object: nil)
     }
 
@@ -127,6 +128,31 @@ final class KeyInputProxy: UIView, UITextInput {
             updateKeyboardType()
         }
         isOnScreenKeyboardUp = isUp
+    }
+
+    @objc private func keyboardDidChangeFrame(_ notification: Notification) {
+        guard isFirstResponder, let controller, let window, let display = window.windowScene?.screen,
+              let frame = notification.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect
+        else { return }
+        if let keyboardDisplay = notification.object as? UIScreen, keyboardDisplay !== display { return }
+
+        let screenSpace = display.coordinateSpace
+        let keyboard = window.convert(frame, from: screenSpace).intersection(window.bounds)
+        guard !keyboard.isNull, !keyboard.isEmpty else {
+            controller.keyboardAccessoryTop = nil
+            return
+        }
+
+        // The Duo can place an accessory above the keyboard's visible keys.
+        // Measure the accessory itself in the session window's coordinates.
+        var top = keyboard.minY
+        if let accessory = accessoryHost?.view, accessory.window != nil {
+            let frame = accessory.convert(accessory.bounds, to: screenSpace)
+            let visible = window.convert(frame, from: screenSpace).intersection(window.bounds)
+            if !visible.isNull, !visible.isEmpty { top = visible.minY }
+        }
+        let offset = (top - window.bounds.minY).rounded(.down)
+        if controller.keyboardAccessoryTop != offset { controller.keyboardAccessoryTop = offset }
     }
 
     @objc private func hardwareKeyboardDidDisconnect() {

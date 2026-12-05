@@ -30,6 +30,12 @@ struct SessionView: View {
 
     private var closesToolbar: Bool { controller.isFullScreen || !hasOwnWindow }
 
+    private var sessionViewportHeight: CGFloat? {
+        guard let laptopViewportHeight else { return nil }
+        guard let top = controller.keyboardAccessoryTop, top > 0 else { return laptopViewportHeight }
+        return min(laptopViewportHeight, top)
+    }
+
     private var allowsLaptopKeyboard: Bool {
         isActive && scenePhase == .active && controller.isControlling
             && controller.credentialPrompt == nil && controller.alert == nil && !controller.isShowingResolution
@@ -210,8 +216,7 @@ struct SessionView: View {
                     .onGeometryChangeCompat(for: CGSize.self) { $0.size } action: { toolbarArea = $0 }
                     .ignoresSafeArea(controller.isFullScreen ? .container : [])
             }
-            .frame(height: laptopViewportHeight)
-            .clipped()
+            .frame(height: sessionViewportHeight)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             .background {
                 Color.black.ignoresSafeArea()
